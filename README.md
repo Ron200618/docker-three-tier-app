@@ -45,6 +45,13 @@ graph LR
 │   └── requirements.txt      # Pinned Python dependencies
 ├── compose.yaml              # Services, networks, health checks, and volumes
 ├── database/init.sql         # Initial users table and sample record
+├── docs/screenshots/
+│   ├── container-security.png
+│   ├── docker-compose-healthy.png
+│   ├── github-actions-ci.png
+│   ├── network-segmentation.png
+│   ├── vulnerability-scan-after.png
+│   └── vulnerability-scan-before.png
 ├── html/index.html           # Static landing page
 └── nginx/default.conf        # Static file and API proxy routes
 ```
@@ -59,7 +66,7 @@ graph LR
 | `backend` | Flask API served by Gunicorn | Built from `backend/`; receives database connection settings through environment variables |
 | `database` | PostgreSQL data store | Uses the named `postgres_data` volume and mounts `database/init.sql` read-only for initialization |
 
-The database name, user, and password are read from `.env`. The example file contains a placeholder password; replace it with a suitable local value before starting the stack. The named volume preserves database data across ordinary container restarts.
+The database name, user, and password are read from `.env`. The example file contains a placeholder password; replace it with a suitable local value before starting the stack. PostgreSQL data is stored in the named `postgres_data` volume, so it survives ordinary container removal and recreation.
 
 ## Network Segmentation
 
@@ -67,13 +74,13 @@ Compose creates two bridge networks. `webserver` and `backend` share `frontend-n
 
 ## Container Security
 
-The backend image uses a multi-stage build and runs the application as the unprivileged `appuser`. Compose also drops all Linux capabilities from the backend container and enables `no-new-privileges`. Static content, the Nginx configuration, and the database initialization script are mounted read-only.
+The backend image uses a multi-stage build and runs the application as the unprivileged `appuser`. In the runtime stage, the Dockerfile upgrades Debian system packages from the `python:3.12-slim` base image with `apt-get update` and `apt-get upgrade -y`, then removes the apt package lists. Compose also drops all Linux capabilities from the backend container and enables `no-new-privileges`. Static content, the Nginx configuration, and the database initialization script are mounted read-only.
 
 These are scoped hardening measures, not a complete security assessment. The example uses environment variables for database credentials and does not provide a secrets-management system or TLS configuration.
 
 ## Vulnerability Remediation
 
-The backend image's reported Trivy result improved from **11 fixable HIGH findings to zero findings** under the configured severity and fixability filters. The CI scan uses `--scanners vuln`, `--severity HIGH,CRITICAL`, and `--ignore-unfixed`, and exits with an error when a matching finding is reported.
+The backend image's reported Trivy result improved from **11 fixable HIGH findings to zero findings** under the configured severity and fixability filters. The CI scan uses `--scanners vuln`, `--severity HIGH,CRITICAL`, and `--ignore-unfixed`, and exits with an error when a matching finding is reported. The Dockerfile's runtime stage also upgrades Debian system packages as part of the backend image build.
 
 The workflow scans the built backend image; this result does not represent every image or component in the stack and does not mean the project is vulnerability-free. Findings can change as base images and vulnerability databases evolve.
 
@@ -114,16 +121,46 @@ Open [http://localhost:8082/](http://localhost:8082/) for the static page, or qu
 curl --fail http://localhost:8082/users
 ```
 
-Stop the services while retaining database data with `docker compose down`. To also delete the database volume and its data, use `docker compose down -v`.
+Stop the services with `docker compose down`. This removes the containers but preserves the `postgres_data` volume, so stored database data remains available if the services are recreated. **Data loss warning:** `docker compose down -v` removes the named volume and permanently deletes its database contents. Use it only when you intend to discard that data.
 
 ## Screenshots
 
-No screenshots are currently committed in the repository. The landing page is available at `http://localhost:8082/` after starting the stack.
+### Vulnerability scan: before and after
+
+| Before remediation | After remediation |
+| --- | --- |
+| ![Trivy scan before remediation](docs/screenshots/vulnerability-scan-before.png) | ![Trivy scan after remediation](docs/screenshots/vulnerability-scan-after.png) |
+| *The backend image scan before remediation, showing the reported fixable HIGH findings.* | *The backend image scan after remediation, with no findings matching the configured filters.* |
+
+### Compose health
+
+![Docker Compose health checks](docs/screenshots/docker-compose-healthy.png)
+
+*Compose services reporting healthy after their configured health checks pass.*
+
+### GitHub Actions CI
+
+![GitHub Actions CI workflow](docs/screenshots/github-actions-ci.png)
+
+*The repository's GitHub Actions workflow running the configured validation, build, scan, and API test steps.*
+
+### Network segmentation
+
+![Docker Compose network segmentation](docs/screenshots/network-segmentation.png)
+
+*The frontend and backend bridge network assignments connecting only the services that need to communicate.*
+
+### Backend container security
+
+![Backend container security settings](docs/screenshots/container-security.png)
+
+*Backend container hardening settings, including dropped capabilities and `no-new-privileges`.*
 
 ## Lessons Learned
 
 - Compose health checks and `depends_on` health conditions make service startup order explicit; merely starting a container does not establish that its dependency is ready.
-- Separate frontend and backend bridge networks limit which services need to share a network, while the API connects the two tiers that require communication.
+- Separate frontend and backend bridge networks limit which services need to share a network, while the API connects the tiers that require communication.
 - Running the backend with reduced privileges and read-only mounts provides practical hardening without treating those controls as a substitute for broader security work.
 - A CI pipeline that validates configuration, scans the built image, and exercises an API response gives repeatable feedback on both container build and service integration.
 - Vulnerability remediation results need their scan scope and filters alongside the count so that a clean filtered result is not mistaken for proof of zero risk.
+- A named database volume preserves state independently of the containers, while removing the volume is an explicit destructive action that should be documented clearly.

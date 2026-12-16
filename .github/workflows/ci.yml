@@ -1,0 +1,53 @@
+name: Docker CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare test environment
+        run: cp .env.example .env
+
+      - name: Validate Docker Compose
+        run: docker compose config --quiet
+
+      - name: Build backend image
+        run: docker compose build --pull backend
+
+      - name: Scan backend image with Trivy
+        run: |
+          docker save flask-backend:v7 -o /tmp/backend.tar
+          docker run --rm \
+            -v /tmp/backend.tar:/scan/image.tar:ro \
+            aquasec/trivy:0.77.0 image \
+            --input /scan/image.tar \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1
+
+      - name: Start application
+        run: docker compose up -d --wait --wait-timeout 120
+
+
+      - name: Test API endpoint
+        run: |
+          curl --fail --silent --show-error http://localhost:8082/users \
+            | jq -e '.users | any(.name == "Steve")'
+
+
+      - name: Cleanup
+        if: always()
+        run: docker compose down -v
